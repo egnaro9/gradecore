@@ -19,7 +19,7 @@ exact values the JS produces.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import comb
+from math import comb, isfinite
 from typing import Mapping, Optional, Sequence
 
 DEFAULT_ALPHA = 0.05
@@ -63,6 +63,18 @@ class PairedResult:
     detail: Sequence[TaskDelta] = field(default_factory=tuple)
 
 
+def _require_finite(scores: Mapping[str, float], tasks, side: str) -> None:
+    """NaN compares False with everything, so `d > 0` failed and the task went to
+    the OTHER config as a loss: a config that crashed on every task (NaN) lost
+    decisively, and in repeated_compare max/min over [1.0, nan] hid the crash.
+    A crashed task must be omitted (see the docstring below), not scored NaN."""
+    for t in tasks:
+        v = scores[t]
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not isfinite(v):
+            raise ValueError(f"config {side}: score for task {t!r} is {v!r}, not a finite "
+                             f"number; omit a task that did not run instead of scoring it")
+
+
 def paired_compare(
     scores_a: Mapping[str, float],
     scores_b: Mapping[str, float],
@@ -77,6 +89,8 @@ def paired_compare(
     crashed run turns into a false finding.
     """
     shared = sorted(t for t in scores_a if t in scores_b)
+    _require_finite(scores_a, shared, "a")
+    _require_finite(scores_b, shared, "b")
     wins = losses = ties = 0
     detail = []
 
@@ -252,6 +266,10 @@ def repeated_compare(
         if all(t in r for r in runs_a) and all(t in r for r in runs_b)
     )
 
+    for i, r in enumerate(runs_a):
+        _require_finite(r, shared, f"a (rep {i})")
+    for i, r in enumerate(runs_b):
+        _require_finite(r, shared, f"b (rep {i})")
     detail = []
     stable_a_scores: dict[str, float] = {}
     stable_b_scores: dict[str, float] = {}
