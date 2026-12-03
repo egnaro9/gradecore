@@ -34,6 +34,23 @@ def _verdict(ok: bool, grader_id: str, detail: str, fail_severity: str) -> Verdi
     )
 
 
+def _legacy_bool(r, grader_id: str) -> bool:
+    """A legacy predicate's result, read strictly.
+
+    bool() on it was truthiness: float('nan'), the string 'False' and a low score
+    like 0.2 all read as PASS. bool, None (no match) and an re.Match keep their
+    meaning; anything else is a grader that is not a predicate, and is refused.
+    """
+    if isinstance(r, bool) or r is None:
+        return bool(r)
+    if isinstance(r, re.Match):
+        return True
+    if isinstance(r, int) and r in (0, 1):
+        return bool(r)
+    raise TypeError(f"bool_grader {grader_id!r}: predicate returned {type(r).__name__} "
+                    f"{r!r}, not a bool")
+
+
 def bool_grader(fn: Callable[[str], bool], grader_id: str,
                 fail_severity: str = "med") -> Grader:
     """Lift a legacy `Callable[[str], bool]` (e.g. model-drift's `Task.grade`)
@@ -41,7 +58,7 @@ def bool_grader(fn: Callable[[str], bool], grader_id: str,
     check_severity(fail_severity)
 
     def g(inp: GradeInput) -> Verdict:
-        ok = bool(fn(inp.text))
+        ok = _legacy_bool(fn(inp.text), grader_id)
         return _verdict(ok, grader_id, f"got {_preview(inp.text)!r}", fail_severity)
     return g
 
@@ -99,6 +116,10 @@ def exact(expected: str, *, scope: str = "full", fail_severity: str = "med") -> 
 def contains(*needles: str, fail_severity: str = "med") -> Grader:
     """Passes iff every needle appears (case-insensitive)."""
     check_severity(fail_severity)
+    if not needles or any(not n for n in needles):
+        # all() over zero needles is True, and '' is in every string, so either one
+        # made a grader that passes ANY output, including an empty one.
+        raise ValueError("contains() needs at least one non-empty needle")
     ns = [n.lower() for n in needles]
 
     def g(inp: GradeInput) -> Verdict:
@@ -165,7 +186,10 @@ def number(expected: float, tol: float = 1e-6, *, which: str = "first",
         # is the robust pairing: "...leaves 220 extra widgets" defeats which="last"
         # over the whole reply, but a reply whose final line is the answer does not.
         src = _scoped(inp.text, scope)
-        vals = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?", src.replace(",", ""))]
+        # U+2212 is the typographic minus, and an exponent belongs to its mantissa:
+        # without these "\u22125" read as 5 and "2e10" read as 2.
+        src = src.replace(",", "").replace("\u2212", "-")
+        vals = [float(n) for n in re.findall(r"-?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", src)]
         if which == "any":
             ok = any(abs(v - expected) <= tol for v in vals)
         elif vals:
