@@ -44,6 +44,11 @@ def suite_hash(identities: Iterable[str]) -> str:
     content. Prefer `suite_hash_injective` in new code, and if you must stay on
     this construction, pick a separator that cannot occur in your identities.
 
+    Also by design of the frozen arithmetic: a bare string is iterated letter by
+    letter (`suite_hash("abc") == suite_hash(["a", "b", "c"])`), a generator is
+    consumed once, and `[]` and `[""]` collide. `suite_hash_injective` refuses or
+    separates all three.
+
     It is a limit rather than a bug fix because this arithmetic is a COMPATIBILITY
     CONTRACT, not an implementation detail. model-drift carries its own
     independent copy of it, crashkit asserts the two agree
@@ -63,8 +68,13 @@ def suite_hash_injective(identities: Iterable[str]) -> str:
 
     Each identity is hashed to a fixed 32 bytes first, and the fingerprint is the
     hash of those digests in order. Because every identity occupies exactly 32
-    bytes, no identity's CONTENT can be mistaken for a boundary, so distinct
-    suites give distinct fingerprints and the colliding pair above separates.
+    bytes, no identity's CONTENT can be mistaken for a boundary, so the colliding
+    pair above separates. Distinct suites give distinct fingerprints up to the
+    collision resistance of a 48-bit truncated sha256: not a guarantee, but no
+    delimiter trick produces a collision. Time is linear in the total input size.
+    Identities must be str (TypeError otherwise); a bare string is refused rather
+    than hashed letter by letter. NFC and NFD forms of the same text hash
+    differently: normalise identities yourself if they come from mixed sources.
 
     `SCHEMA_VERSION` is folded in, which is what that constant is for: bumping it
     moves every fingerprint deliberately, so a suite whose task set changed on
@@ -75,7 +85,19 @@ def suite_hash_injective(identities: Iterable[str]) -> str:
     the two return different values for the same input, by design — so a stored
     baseline must record which one produced it.
     """
-    inner = hashlib.sha256(SCHEMA_VERSION.encode()).digest()
-    for identity in identities:
-        inner += hashlib.sha256(identity.encode()).digest()
-    return hashlib.sha256(inner).hexdigest()[:12]
+    if isinstance(identities, (str, bytes)):
+        raise TypeError("suite_hash_injective() takes an iterable of identity strings, "
+                        "not one string (it would be hashed letter by letter)")
+    # Streamed into one hash object: the same digest as hashing the concatenation of
+    # every 32-byte digest, without rebuilding an ever-longer bytes object per
+    # identity (that was quadratic: 100k identities took 103 s).
+    outer = hashlib.sha256(hashlib.sha256(SCHEMA_VERSION.encode()).digest())
+    for i, identity in enumerate(identities):
+        if not isinstance(identity, str):
+            raise TypeError(f"identity {i} is {type(identity).__name__}, not str")
+        try:
+            raw = identity.encode()
+        except UnicodeEncodeError as e:
+            raise ValueError(f"identity {i} is not encodable as UTF-8 (lone surrogate?): {e}")
+        outer.update(hashlib.sha256(raw).digest())
+    return outer.hexdigest()[:12]

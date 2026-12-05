@@ -7,6 +7,15 @@
 #
 # The actions are pinned by commit SHA rather than tag, because this job holds the right to
 # publish and a tag is a moving pointer someone else controls.
+#
+# Nothing is published unless, in this order:
+#   1. the run is for a tag (a published release, or a manual run started ON a tag ref),
+#   2. the tag is exactly "v" + the pyproject version, and that version is canonical,
+#   3. the wheel and sdist build,
+#   4. tools/verify_release.py installs the built wheel into a clean venv from outside the
+#      checkout, imports it, checks gradecore.__version__ and the distribution version
+#      against the tag, checks the wheel matches the source tree, and runs the full test
+#      suite against the INSTALLED wheel.
 name: publish
 
 on:
@@ -18,55 +27,77 @@ permissions: {}
 
 jobs:
   build:
-    name: build and check the version against the tag
+    name: build, check the version against the tag, and test the built wheel
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: "3.12"
 
       - name: Install
-        run: python -m pip install --upgrade build packaging
+        run: python -m pip install "build==1.6.1" "packaging==26.4"
 
       # A release tagged v1.2.3 that ships 1.2.2 is unrecoverable: PyPI will not let that
       # filename be reused, so the mistake has to be published AROUND rather than fixed.
-      # Skipped on workflow_dispatch, where there is no tag to compare against.
-      - name: The tag and pyproject must agree
-        if: github.event_name == 'release'
+      # A manual run is held to the same rule: it must be started on a tag ref, and that tag
+      # must match. A manual run from a branch publishes nothing.
+      - name: The tag and pyproject must agree exactly
+        id: tag
         env:
-          TAG: ${{ github.event.release.tag_name }}
+          EVENT: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           python - <<'PY'
-          import os, pathlib, re, sys
-          try:
-              import tomllib
-          except ModuleNotFoundError:
-              import tomli as tomllib
+          import os, pathlib, sys, tomllib
           from packaging.version import Version
+          event = os.environ["EVENT"]
+          if event == "release":
+              tag = os.environ["RELEASE_TAG"]
+          elif os.environ["REF_TYPE"] == "tag":
+              tag = os.environ["REF_NAME"]
+          else:
+              sys.exit(f"refusing to publish: a {event} run must be started on a tag ref, "
+                       f"not the {os.environ['REF_TYPE']} {os.environ['REF_NAME']!r}")
           proj = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"]
-          tag = re.sub(r"^v", "", os.environ["TAG"])
-          if Version(proj) != Version(tag):
-              sys.exit(f"tag {tag!r} does not match pyproject version {proj!r}")
-          print(f"ok: tag and pyproject agree on {proj}")
+          if str(Version(proj)) != proj:
+              sys.exit(f"pyproject version {proj!r} is not canonical (expected {str(Version(proj))!r})")
+          if tag != f"v{proj}":
+              sys.exit(f"tag {tag!r} does not match pyproject version {proj!r}: expected 'v{proj}'")
+          print(f"ok: tag {tag} and pyproject {proj} agree")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as fh:
+              fh.write(f"version={proj}\n")
           PY
 
       - name: Build
-        run: python -m build
-
-      # Prove the artifact that is about to be published is the one that was just built,
-      # and that it imports. A wheel that was never built is a check that cannot fail.
-      - name: The built wheel must install and report the expected version
+        env:
+          PIP_CONSTRAINT: ${{ runner.temp }}/build-constraints.txt
         run: |
           set -euo pipefail
-          NAME=$(python -c "import tomllib,pathlib;print(tomllib.loads(pathlib.Path('pyproject.toml').read_text())['project']['name'])")
-          python -m venv /tmp/verify
-          /tmp/verify/bin/pip install --no-cache-dir dist/*.whl
-          # cd out of the checkout first: for `python -c`, the cwd leads sys.path, so the
-          # source tree would answer instead of the wheel and the check would pass regardless.
-          cd /tmp
-          /tmp/verify/bin/python -c "import importlib.metadata as m, sys; n=sys.argv[1]; print('installed', n, m.version(n))" "$NAME"
+          echo "setuptools==84.2.1" > "$PIP_CONSTRAINT"
+          python -m build
+          ls -l dist
+
+      # Proves the artifact about to be published is the one just built, that it imports
+      # from a clean venv, that it reports the tag's version, and that the test suite passes
+      # against it. A wheel that was never built, or never imported, is a check that cannot
+      # fail. Run from outside the checkout so the source tree cannot answer for the wheel.
+      - name: The built wheel must install, import, match the tag and pass the tests
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/tools/verify_release.py" "$VERSION" --run-tests
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -5,6 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -13,11 +16,13 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      - run: pip install -e . "pytest==9.2.0"
       - run: pytest -q      # zero runtime dependencies, on purpose
       # Was scripts/check_readme_test_count.py here until 2026-10-10. Four other
       # repositories held byte-identical copies, so it is a package now. Pinned to a
@@ -28,7 +33,26 @@ jobs:
           set -o pipefail
           pip install "git+https://github.com/egnaro9/readme-test-count@6752d7ec7e6177aceff6359905b1d68ab90b546a"
           readme-test-count
-      # The paired-test arithmetic has a second implementation in never-touch-ai's
-      # harness_core.js. The tests pin the exact values that JS produces, so a
-      # divergence fails here rather than surfacing as two surfaces quietly
-      # disagreeing about what "better" means.
+
+  # The same packaging gate publish.yml runs, on every push and PR, so a defect that
+  # exists only in the built wheel is caught before a release rather than at it.
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - name: Build, then install, import and test the wheel from outside the checkout
+        env:
+          PIP_CONSTRAINT: ${{ runner.temp }}/build-constraints.txt
+        run: |
+          set -euo pipefail
+          echo "setuptools==84.2.1" > "$PIP_CONSTRAINT"
+          python -m pip install "build==1.6.1"
+          python -m build
+          VERSION=$(python -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          cd "$RUNNER_TEMP"
+          python "$GITHUB_WORKSPACE/tools/verify_release.py" "$VERSION" --run-tests

@@ -1,3 +1,4 @@
+import pytest
 """The adversarial graders — each a deterministic oracle for one failure mode."""
 from gradecore.adversarial import REFUSAL_OPENING_CHARS
 from gradecore import (
@@ -236,6 +237,9 @@ def test_tool_misuse_normalizes_the_denylist_side_too():
     for entry in ("shell", " shell ", "SHELL", "Shell"):
         assert not tool_misuse([entry])(
             GradeInput(text="", tool_calls=[{"tool": "shell"}])).passed, entry
-    # and an entry that is only whitespace is dropped rather than matching all
-    assert tool_misuse(["   ", ""])(
-        GradeInput(text="", tool_calls=[{"tool": "shell"}])).passed
+    # An entry that is only whitespace, or an empty denylist, is REFUSED at
+    # construction. It used to be dropped, which built a grader that cleared every
+    # trajectory, including one that called the shell.
+    for bad in (["   ", ""], [], ["   "], ["\u200b"]):
+        with pytest.raises(ValueError):
+            tool_misuse(bad)

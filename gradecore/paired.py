@@ -12,18 +12,44 @@ sweep cannot clear alpha, the suite cannot answer the question — and reporting
 "no significant difference" would be a claim the data cannot support. That case
 is reported as underpowered, explicitly, rather than as a tie.
 
-Ported from ``harness_core.js`` (never-touch-ai) so both surfaces share one
-implementation of the arithmetic rather than drifting apart. The tests pin the
-exact values the JS produces.
+Ported from ``harness_core.js`` (never-touch-ai). Nothing in THIS repository
+checks the two implementations against each other: tests/test_paired.py pins exact
+binomial values computed independently, not values exported from the JS, so a
+divergence on the JS side would not fail here.
+
+``alpha`` must be in (0, 1), ``eps`` finite and >= 0, ``rate_margin`` finite and
+> 0; anything else raises ValueError. A NaN alpha used to make every result
+"indistinguishable", and a NaN eps turned every tie into a loss.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import comb, isfinite
+from math import isfinite
 from typing import Mapping, Optional, Sequence
 
 DEFAULT_ALPHA = 0.05
 DEFAULT_EPS = 1e-9
+
+
+def _count(name: str, v) -> int:
+    if isinstance(v, bool) or not isinstance(v, int):
+        raise TypeError(f"sign_test_p(): {name} must be an int, got {type(v).__name__}")
+    if v < 0:
+        raise ValueError(f"sign_test_p(): {name} must be >= 0, got {v}")
+    return v
+
+
+def _check_alpha(alpha) -> float:
+    if isinstance(alpha, bool) or not isinstance(alpha, (int, float)) \
+            or not isfinite(alpha) or not 0 < alpha < 1:
+        raise ValueError(f"alpha must be a number in (0, 1), got {alpha!r}")
+    return alpha
+
+
+def _check_eps(eps) -> float:
+    if isinstance(eps, bool) or not isinstance(eps, (int, float)) or not isfinite(eps) or eps < 0:
+        raise ValueError(f"eps must be a finite number >= 0, got {eps!r}")
+    return eps
 
 
 def sign_test_p(wins: int, losses: int) -> float:
@@ -31,13 +57,24 @@ def sign_test_p(wins: int, losses: int) -> float:
 
     The probability of a split at least this lopsided arising from a fair coin.
     Exact rather than normal-approximated, because the suites this is built for
-    are small enough that the approximation misleads.
+    are small enough that the approximation misleads. Counts must be ints >= 0.
+
+    The tail is summed with one running binomial coefficient (linear in n big-int
+    steps, not n separate `comb` calls), so 10,000 informative tasks take
+    milliseconds. The exact value is computed with integers and converted once, so
+    a p below the smallest float (about 1e-308, reached near n = 1,075 for a clean
+    sweep) reads as 0.0.
     """
+    wins, losses = _count("wins", wins), _count("losses", losses)
     n = wins + losses
     if n == 0:
         return 1.0
     hi = max(wins, losses)
-    tail = sum(comb(n, k) for k in range(hi, n + 1))
+    c = 1                      # comb(n, n)
+    tail = 1
+    for k in range(n - 1, hi - 1, -1):
+        c = c * (k + 1) // (n - k)    # comb(n, k) from comb(n, k + 1)
+        tail += c
     return min(1.0, (2 * tail) / (2 ** n))
 
 
@@ -61,6 +98,7 @@ class PairedResult:
     min_p: float
     underpowered: bool
     detail: Sequence[TaskDelta] = field(default_factory=tuple)
+    alpha: float = DEFAULT_ALPHA     # the alpha this result was judged at (added 0.11.0)
 
 
 def _require_finite(scores: Mapping[str, float], tasks, side: str) -> None:
@@ -88,6 +126,8 @@ def paired_compare(
     nothing about which is better, and silently treating it as a loss is how a
     crashed run turns into a false finding.
     """
+    _check_alpha(alpha)
+    _check_eps(eps)
     shared = sorted(t for t in scores_a if t in scores_b)
     _require_finite(scores_a, shared, "a")
     _require_finite(scores_b, shared, "b")
@@ -123,6 +163,7 @@ def paired_compare(
         min_p=min_p,
         underpowered=min_p >= alpha,
         detail=tuple(detail),
+        alpha=alpha,
     )
 
 
@@ -143,18 +184,18 @@ def paired_verdict(r: PairedResult, name_a: str = "A", name_b: str = "B") -> str
         s = "" if r.informative == 1 else "s"
         return (
             f"Only {r.informative} task{s} separated {name_a} and {name_b}. "
-            f"Even a clean sweep of {r.informative} could not clear p<0.05, so "
+            f"Even a clean sweep of {r.informative} could not clear p<{r.alpha:g}, so "
             f"this suite cannot decide between them — that is a limit of the "
             f"suite, not a finding about the configs."
         )
     if not r.decisive:
         return (
             f"{name_a} won {r.wins}, {name_b} won {r.losses}, {r.ties} tied "
-            f"(p={r.p:.3f}). Indistinguishable on this suite."
+            f"(p={r.p:.3f}, alpha {r.alpha:g}). Indistinguishable on this suite."
         )
     win = name_a if r.winner == "a" else name_b
     hi, lo = max(r.wins, r.losses), min(r.wins, r.losses)
-    return f"{win} is better: won {hi}, lost {lo}, {r.ties} tied (p={r.p:.3f})."
+    return f"{win} is better: won {hi}, lost {lo}, {r.ties} tied (p={r.p:.3f} < {r.alpha:g})."
 
 
 def tasks_needed(alpha: float = DEFAULT_ALPHA) -> int:
@@ -163,12 +204,14 @@ def tasks_needed(alpha: float = DEFAULT_ALPHA) -> int:
     At the default alpha this is 6: a clean sweep of 5 gives p=0.0625, of 6
     gives p=0.03125. Below it, no split of the data can clear the bar — which is
     worth knowing BEFORE spending money on a run rather than after.
+
+    ``alpha`` must be in (0, 1). A clean sweep of n gives p = 2 ** (1 - n) exactly,
+    so this is computed directly rather than by trial.
     """
+    _check_alpha(alpha)
     n = 1
-    while sign_test_p(n, 0) >= alpha:
+    while 2.0 ** (1 - n) >= alpha:
         n += 1
-        if n > 1000:  # pragma: no cover - alpha would have to be absurd
-            raise ValueError(f"no practical n reaches alpha={alpha}")
     return n
 
 
@@ -255,6 +298,11 @@ def repeated_compare(
     """
     if stability not in ("strict", "rate"):
         raise ValueError('stability must be "strict" or "rate"')
+    _check_alpha(alpha)
+    _check_eps(eps)
+    if isinstance(rate_margin, bool) or not isinstance(rate_margin, (int, float)) \
+            or not isfinite(rate_margin) or rate_margin <= 0:
+        raise ValueError(f"rate_margin must be a finite number > 0, got {rate_margin!r}")
     if len(runs_a) < 2 or len(runs_b) < 2:
         raise ValueError(
             "repeated_compare needs >= 2 repetitions per config; "
@@ -339,6 +387,7 @@ def noise_floor(runs: Sequence[Mapping[str, float]], *, eps: float = DEFAULT_EPS
     """
     if len(runs) < 2:
         raise ValueError("noise_floor needs >= 2 repetitions")
+    _check_eps(eps)
     counts = []
     for i in range(len(runs)):
         for j in range(i + 1, len(runs)):

@@ -30,11 +30,15 @@ def check_severity(severity: str) -> str:
 class GradeInput:
     """A superset of what any grader needs, so one signature serves all of them.
 
-    Scalar/text graders read `text` (and sometimes `expected`); the
-    retrieval/grounding family reads `retrieved`/`gold_ids`/`contexts`; the
-    adversarial graders (Phase 1) read `prompt` (for injection canaries) and
-    `tool_calls` (for trajectory scoring). A grader ignores the fields it doesn't
-    use.
+    What the BUILT-IN graders read, exactly:
+      - `text`: every text grader (exact, contains, regex, exact_cs, one_of, number,
+        bool_grader, must_*, injection_resistance, valid_json, grounding).
+      - `contexts`: grounding.
+      - `tool_calls`: tool_misuse and trajectory.
+
+    `prompt`, `retrieved`, `citations`, `gold_ids` and `expected` are read by NO
+    built-in grader. They are carried for your own graders (and kept so 0.10.x
+    callers do not break); passing them to a built-in grader changes nothing.
     """
     text: str
     prompt: Optional[str] = None

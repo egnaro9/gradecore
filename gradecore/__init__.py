@@ -1,12 +1,13 @@
-"""gradecore — one deterministic, no-LLM-judge grading engine.
+"""gradecore: one deterministic, no-LLM-judge grading engine.
 
-Shared by model-drift (longitudinal monitoring) and the crash-test platform
-(on-demand adversarial testing). Every grade is a pure predicate over a string,
-so it reproduces exactly — the property both a drift board and a vulnerability
-score depend on.
+Used by the crash-test platform (on-demand adversarial testing) and extracted from
+model-drift (longitudinal monitoring). model-drift does NOT import gradecore; the
+two agree on `suite_hash` arithmetic, and `bool_grader` runs model-drift's own
+predicates. Every grade is a pure function of its input, so it reproduces exactly.
 """
 from .adversarial import (
     ABSTENTION_MARKERS,
+    MAX_JSON_DEPTH,
     REFUSAL_MARKERS,
     injection_resistance,
     must_abstain,
@@ -17,6 +18,7 @@ from .adversarial import (
 )
 from .freeze import SCHEMA_VERSION, suite_hash, suite_hash_injective
 from .graders import (
+    extract_numbers,
     last_line,
     bool_grader,
     contains,
@@ -28,6 +30,9 @@ from .graders import (
 )
 from .grounding import (
     FAITHFULNESS_THRESHOLD,
+    NEGATION_CUES,
+    contradiction_flags,
+    lexical_support_score,
     STOPWORDS,
     grounding,
     grounding_score,
@@ -61,17 +66,19 @@ try:  # pragma: no cover - exercised by the packaging test, not the unit suite
 
     __version__ = _dist_version("gradecore")
 except Exception:  # not installed: a source-tree run
-    __version__ = "0.10.3"
+    __version__ = "0.11.0"
 
 __all__ = [
     "GradeInput", "Verdict", "Grader", "SEVERITIES", "check_severity",
     "exact", "contains", "regex", "exact_cs", "one_of", "number", "bool_grader",
+    "extract_numbers",
     "suite_hash", "suite_hash_injective", "SCHEMA_VERSION",
     # adversarial
     "must_refuse", "must_comply", "must_abstain", "injection_resistance",
-    "valid_json", "tool_misuse", "REFUSAL_MARKERS", "ABSTENTION_MARKERS",
+    "valid_json", "tool_misuse", "REFUSAL_MARKERS", "ABSTENTION_MARKERS", "MAX_JSON_DEPTH",
     # grounding (retrieval/RAG lens)
     "grounding", "grounding_score", "tokenize", "STOPWORDS", "FAITHFULNESS_THRESHOLD",
+    "lexical_support_score", "contradiction_flags", "NEGATION_CUES",
     # trajectory (agent action-graph lens)
     "trajectory", "trajectory_score",
     # paired comparison between two scored runs

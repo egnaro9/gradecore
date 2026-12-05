@@ -58,6 +58,9 @@ def test_matches_rag_eval_lab_original_faithfulness_exactly():
     cases = [
         ("The retriever found that aspirin reduces fever in adults.",
          ["Aspirin reduces fever and inflammation.", "It is used by adults."]),
+        # The lexical SCORE of this contradiction is 0.6667, above the 0.6 threshold,
+        # and must keep matching the reference. The GRADER must flag it: see
+        # tests/test_grounding_contradictions.py::test_the_vaccines_fixture_is_flagged_not_passed
         ("Vaccines cause autism.",
          ["Multiple large studies found no link between vaccines and autism."]),
         ("", ["some context"]),
@@ -66,3 +69,5 @@ def test_matches_rag_eval_lab_original_faithfulness_exactly():
     ]
     for ans, ctxs in cases:
         assert grounding_score(ans, ctxs) == reference_faithfulness(ans, ctxs)
+    vacc = GradeInput(text=cases[1][0], contexts=cases[1][1])
+    assert grounding()(vacc).passed is False, "a contradicted claim must not pass"

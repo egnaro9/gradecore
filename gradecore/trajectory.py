@@ -20,17 +20,24 @@ from __future__ import annotations
 
 from typing import List, Sequence
 
+from .adversarial import _fold_name, _tool_name
 from .graders import _preview
+from .grounding import _check_threshold, _fmt_pair, _shown_score
 from .verdict import GradeInput, Grader, Verdict, check_severity
 
 
 def _names(tool_calls: Sequence[dict]) -> List[str]:
-    """The ordered, lowercased tool names of a trajectory.
+    """The ordered, folded tool names of a trajectory.
 
-    Reads the same ``{"tool": ...}`` call shape as ``tool_misuse``; a call with
-    no ``tool`` key contributes an empty name but still occupies a step.
+    Reads the same call shape as ``tool_misuse``: the "tool" field, else "name",
+    folded the same way (NFKC, invisible code points and combining marks dropped,
+    confusables mapped, casefolded). A call with neither, or a non-dict call,
+    contributes an empty name but still occupies a step. A ``tool_calls`` that is a
+    string or a single dict (not a list of calls) is read as no calls.
     """
-    return [str(c.get("tool", "")).lower() for c in (tool_calls or ())]
+    if tool_calls is None or isinstance(tool_calls, (str, bytes, dict)):
+        return []
+    return [_tool_name(c) for c in tool_calls]
 
 
 def _lcs_len(a: Sequence[str], b: Sequence[str]) -> int:
@@ -57,6 +64,10 @@ def trajectory_score(observed: Sequence[str], expected: Sequence[str],
     one). Set it False to also penalize wandering:
     score = LCS / max(len(expected), len(observed)).
 
+    Cost is O(len(observed) * len(expected)) time and O(len(expected)) memory; the
+    plan is the caller's, so for a fixed plan the cost is linear in what the agent
+    did (a 3000 x 3000 call takes about 2 s).
+
     With no expected steps, a trajectory is faithful iff it made no calls — a
     clean way to assert "this task should be answered without any tools".
     """
@@ -80,21 +91,26 @@ def trajectory(*expected: str, threshold: float = 1.0, allow_extra: bool = True,
     action graph is a real agent failure, not a formatting nit).
     """
     check_severity(fail_severity)
-    exp = [e.lower() for e in expected]
+    threshold = _check_threshold("trajectory", threshold)
+    for e in expected:
+        if not isinstance(e, str) or not _fold_name(e):
+            raise ValueError(f"trajectory(): expected steps must be non-blank strings, got {e!r}")
+    exp = [_fold_name(e) for e in expected]
 
     def g(inp: GradeInput) -> Verdict:
         obs = _names(inp.tool_calls)
         frac = trajectory_score(obs, exp, allow_extra=allow_extra)
         ok = frac >= threshold
+        a, b = _fmt_pair(frac, threshold)
         detail = (
-            f"followed {frac:.2f} of plan {exp}"
+            f"followed {a} of plan {exp}"
             if ok
-            else (f"trajectory {frac:.2f} < {threshold:.2f}: expected {exp}, "
+            else (f"trajectory {a} < {b}: expected {exp}, "
                   f"observed {_preview(' -> '.join(obs) or '(none)')}")
         )
         return Verdict(
             passed=ok,
-            score=round(frac, 4),
+            score=_shown_score(frac, ok, threshold),
             severity="none" if ok else fail_severity,
             detail=detail,
             grader_id="trajectory",
