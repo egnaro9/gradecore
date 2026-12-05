@@ -1,8 +1,9 @@
 """Tests for the paired comparison.
 
-Several cases pin values against harness_core.js (never-touch-ai), because the
-point of porting rather than reinventing is that both surfaces agree. If one
-drifts, these fail.
+The pinned values are exact binomial tail probabilities, computed independently
+of any other implementation. The arithmetic was ported from harness_core.js
+(never-touch-ai), but no value here is exported from the JS, so these tests catch
+a regression in THIS implementation and cannot detect a divergence on the JS side.
 """
 import pytest
 

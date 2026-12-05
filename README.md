@@ -1,27 +1,30 @@
 # gradecore
 
 **One deterministic, no-LLM-judge grading engine**, used by the crash-test
-platform (on-demand adversarial testing) and *wire-compatible* with
+platform (on-demand adversarial testing) and extracted from
 [model-drift](https://github.com/egnaro9/model-drift) (longitudinal monitoring).
 Zero dependencies.
 
-On that compatibility, precisely: model-drift does **not** import gradecore, and
-declares no dependency on it. What can be checked is that the two agree on the
-suite: both compute the same `suite_hash` (`e76f17b6c56e`) over model-drift's
-35-task suite. Its 35 graders lift through `bool_grader` unchanged, and because
-`bool_grader` calls model-drift's own predicate, a lifted verdict matches the
-original by construction: that shows the extraction kept the verdicts, not that
-two separate engines agree. "Shared by" was the older wording here and it was
-false in code.
+On the model-drift relationship, precisely: model-drift does **not** import
+gradecore, and declares no dependency on it. What can be checked is that the two
+agree on the suite fingerprint: both compute the same `suite_hash`
+(`e76f17b6c56e`) over model-drift's 35-task suite. Its 35 graders run through
+`bool_grader` unchanged because `bool_grader` calls model-drift's own predicate, so
+a lifted verdict matches the original by construction. That shows the adapter
+keeps the verdicts; it is not evidence that two separate engines agree. The native
+`exact`/`number`/... combinators here are derived from model-drift's but are not
+behaviour-identical to them (see CHANGELOG.md). There is no shared serialized
+wire format: "compatible" means the same fingerprint arithmetic, nothing more.
 
-Every grade is a pure predicate over a string, so it reproduces exactly. The
-property a drift board and a vulnerability score both depend on. No second model
-grades the first; there is nothing here you can't rerun and get the same answer.
+Every grade is a pure function of its input, so it reproduces exactly. No second
+model grades the first; there is nothing here you can't rerun and get the same
+answer. Deterministic is not the same as correct: the lexical graders below are
+cheap screens with stated limits, not readers.
 
 ```python
 from gradecore import exact, contains, number, GradeInput, suite_hash
 
-exact("blue")(GradeInput(text="  BLUE "))       # -> Verdict(passed=True, score=1.0, severity="none", …)
+exact("blue")(GradeInput(text="  BLUE "))       # -> Verdict(passed=True, score=1.0, severity="none", ...)
 contains("signal", "process")(GradeInput(text="signal a process"))   # both needles required
 number(3.14, tol=0.01)(GradeInput(text="about 3.141"))               # extracts + tolerance-compares
 ```
@@ -42,28 +45,100 @@ Verdict(passed: bool, score: float, severity: str, detail: str, grader_id: str)
 #        pass/fail    0.0..1.0       none|low|med|high|critical
 ```
 
-## What's here (v0.1)
+Built-in graders read only `text`, `contexts` (grounding) and `tool_calls`
+(tool_misuse, trajectory). `GradeInput` also carries `prompt`, `retrieved`,
+`citations`, `gold_ids` and `expected` for your own graders; no built-in grader
+reads them.
 
-- **Scalar/text graders** lifted from model-drift's suite combinators -
-  `exact`, `contains`, `regex`, `exact_cs`, `one_of`, `number`.
-- **`bool_grader(fn, grader_id)`**: lifts any existing `Callable[[str], bool]`
-  unchanged, so model-drift's *frozen* SUITE runs through gradecore without being
-  rewritten. (Verified: gradecore's `suite_hash` over that SUITE is byte-identical
-  to model-drift's own fingerprint.)
-- **`suite_hash(identities)`**: the freeze-and-fingerprint discipline, so a
-  silently-edited suite is detectable and two runs are only comparable if they
-  answered the same questions.
+## What's here (0.11)
 
-- **Retrieval/grounding family** (`grounding.py`). With the empty-gold /
-  empty-answer gotchas corrected.
-- **Adversarial graders** (`adversarial.py`). Injection-resistance, tool-misuse,
-  spec/format-violation, refusal-calibration. Shipped with crash-test Phase 1.
+- **Scalar/text graders** derived from model-drift's suite combinators:
+  `exact`, `contains`, `regex`, `exact_cs`, `one_of`, `number` (with
+  `extract_numbers`). Constructors refuse arguments that would pass every reply
+  (an empty or blank needle, a regex that matches the empty string, an infinite
+  tolerance).
+- **`bool_grader(fn, grader_id)`**: runs any existing `Callable[[str], bool]` by
+  calling it, so model-drift's frozen SUITE runs through gradecore without being
+  rewritten. It reads the result strictly: a non-bool result raises `TypeError`.
+- **`suite_hash(identities)`**: the frozen fingerprint, byte-compatible with
+  model-drift's (known delimiter collision documented in `freeze.py`).
+  **`suite_hash_injective`** is the collision-free, linear-time variant for new
+  suites.
+- **Grounding** (`grounding.py`): lexical support plus contradiction checks; read
+  the next section before relying on it.
+- **Adversarial graders** (`adversarial.py`): `must_refuse`, `must_comply`,
+  `must_abstain`, `injection_resistance`, `valid_json`, `tool_misuse`. Text is
+  folded (NFKC, invisible code points and combining marks dropped, Cyrillic and
+  Greek look-alikes mapped to Latin, casefolded) before matching, and opening
+  windows are measured on the visible text.
 - **Trajectory scoring** (`trajectory.py`) and **paired comparison stats**
-  (`paired.py`). The sign-test/permutation machinery that refuses underpowered
-  verdicts.
+  (`paired.py`): the exact sign test, and the refusal to name a winner when the
+  suite is underpowered.
+
+## Grounding: what it catches and what it misses
+
+`grounding_score` (also `lexical_support_score`) is **word overlap**: the fraction
+of the answer's content words that appear somewhere in the contexts. It is not a
+faithfulness or entailment score. On its own it gives "Mars is the hottest planet"
+a 1.0 against a context saying Venus is.
+
+So the `grounding()` grader also runs `contradiction_flags`, four cheap checks per
+answer sentence, and fails when any fires:
+
+1. **unsupported sentence**: one sentence's own lexical support is below the threshold.
+2. **negation**: every context sentence about the claim has the opposite polarity
+   (not, no, never, n't, ...).
+3. **number / unit**: a number in the claim is absent from the contexts, or present
+   only with a different known unit.
+4. **entity**: no single context sentence holds the claim's capitalised entities
+   together with at least half of its other content words.
+
+The tokenizer is Unicode-aware (NFKC, casefold, letter and digit runs, one token
+per Han or kana character). ASCII text tokenizes exactly as before; non-ASCII text
+is now scored on its own words instead of being dropped.
+
+Every row below is a test (`tests/test_grounding_contradictions.py` checks this
+table against the code):
+
+| Ctx | Context |
+|---|---|
+| P | Venus is the hottest planet in the solar system. Mars is cold and dusty. |
+| T | The surface of Venus is about 460 degrees Celsius. |
+| V | Multiple large studies found no link between vaccines and autism. |
+| F | Studies failed to find a link between vaccines and autism. |
+| Z | 金星是太阳系中最热的行星 |
+
+| Ctx | Answer | Lexical support | `grounding()` | Check that fires | What it shows |
+|---|---|---|---|---|---|
+| P | Venus is the hottest planet | 1.00 | pass | - | supported |
+| P | Mars is cold and dusty. | 1.00 | pass | - | supported |
+| P | Mars is the hottest planet | 1.00 | FAIL | entity | caught |
+| P | Mars is not the hottest planet | 0.75 | FAIL | negation | OVER-FLAG: true, but not stated |
+| P | Venus is not the hottest planet | 0.75 | FAIL | negation | caught |
+| P | Mars is hot and Venus is cold | 0.75 | FAIL | entity | caught |
+| P | Pluto is the hottest planet in the solar system | 0.80 | FAIL | entity | caught |
+| P | Pluto is a giant gas moon. Venus hottest planet solar system Mars cold dusty | 0.67 | FAIL | unsupported sentence | caught (stuffing) |
+| P | Venus 是 太阳系 中 最冷 的 行星 | 0.09 | FAIL | lexical | caught (non-ASCII words now count) |
+| T | Venus surface is 900 degrees | 0.75 | FAIL | number | caught |
+| T | Venus surface is 460 kelvin | 0.75 | FAIL | unit | caught |
+| T | Venus surface is about 460 °C | 0.80 | pass | - | supported |
+| V | Vaccines cause autism. | 0.67 | FAIL | negation | caught |
+| V | Studies found no link between vaccines and autism. | 1.00 | pass | - | supported |
+| P | The solar system is the hottest planet in Venus | 1.00 | pass | - | MISS: roles swapped inside one sentence |
+| P | Venus is the coldest planet | 0.67 | pass | - | MISS: antonym |
+| F | Studies found a link between vaccines and autism. | 0.83 | pass | - | MISS: negation paraphrased as 'failed to' |
+| P | Mars is colder than Venus | 0.67 | FAIL | entity | OVER-FLAG: true comparative |
+| Z | 火星是太阳系中最热的行星 | 0.92 | pass | - | MISS: no entity check without letter case |
+
+`grounding(contradictions=False)` is the 0.10.x overlap-only grader. These checks
+are lexical: they miss role swaps inside one sentence, antonyms, comparatives,
+numbers written as words, paraphrased negation, claims spread across sentences,
+and entity checks in scripts without letter case; and they over-flag true
+statements the context does not make. A pass means "no lexical red flag", not
+"true". Pair it with a real entailment check for anything consequential.
 
 ```bash
-pip install -e ".[dev]" && pytest -q        # 228 tests, zero dependencies
+pip install -e ".[dev]" && pytest -q        # 501 tests, zero dependencies
 ```
 
-MIT · by [Erik Hill](https://egnaro9.github.io)
+MIT, by [Erik Hill](https://egnaro9.github.io)

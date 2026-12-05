@@ -56,7 +56,7 @@ TOKENS = {
     "link": "blue",  # references and paths off-screen
 }
 
-_V = VARS[os.environ.get("CAST_THEME", "blue")]
+_V = VARS.get(os.environ.get("CAST_THEME", "blue"), VARS["blue"])  # unknown theme: default
 _RGB = {token: _V[var] for token, var in TOKENS.items()}
 
 
