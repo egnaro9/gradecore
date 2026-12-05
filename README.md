@@ -137,8 +137,14 @@ and entity checks in scripts without letter case; and they over-flag true
 statements the context does not make. A pass means "no lexical red flag", not
 "true". Pair it with a real entailment check for anything consequential.
 
+Cost is near linear for ordinary text (a 1.2 MB answer against a 1.2 MB context
+takes a few seconds). Comparisons are capped at `MAX_CHECK_WORK` (2,000,000); an
+input that would need more, such as thousands of near-identical sentences on both
+sides, FAILS with a "contradiction checks incomplete" flag instead of being cleared
+unchecked.
+
 ```bash
-pip install -e ".[dev]" && pytest -q        # 501 tests, zero dependencies
+pip install -e ".[dev]" && pytest -q        # 503 tests, zero dependencies
 ```
 
 MIT, by [Erik Hill](https://egnaro9.github.io)

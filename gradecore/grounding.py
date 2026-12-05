@@ -241,6 +241,11 @@ _DISCOURSE = frozenset({
 })
 
 
+# Upper bound on context-sentence comparisons per answer. Beyond it the answer is
+# FAILED with an "incomplete" flag rather than cleared unchecked.
+MAX_CHECK_WORK = 2_000_000
+
+
 def _half(n: int) -> int:
     return max(1, math.ceil(n / 2))
 
@@ -252,12 +257,39 @@ def contradiction_flags(answer: str | None, contexts: Sequence[str], *,
     ctx_texts = _contexts(contexts)
     ctx_sents = [s for c in ctx_texts for s in _sentences(c)]
     sent_tokens = [set(content_tokens(s)) for s in ctx_sents]
+    ctx_neg = [_negated(s) for s in ctx_sents]
     all_tokens = set().union(*sent_tokens) if sent_tokens else set()
+    postings: dict = {}
+    for i, st in enumerate(sent_tokens):
+        for t in st:
+            postings.setdefault(t, []).append(i)
     ctx_caps = {tok for c in ctx_texts for tok, cap, _ in _cap_tokens(c) if cap}
-    ctx_numbers = [nu for c in ctx_texts for nu in _numbers_with_units(c)]
+    ctx_units: dict = {}
+    for c in ctx_texts:
+        for v, u in _numbers_with_units(c):
+            ctx_units.setdefault(v, []).append(u)
     flags: List[str] = []
+    work = 0
+
+    def candidates(tokens, h):
+        """Context sentences sharing at least h of `tokens`. By pigeonhole such a
+        sentence holds one of the len(tokens) - h + 1 rarest tokens, so only their
+        posting lists are scanned."""
+        nonlocal work
+        if h <= 0:
+            return list(range(len(sent_tokens)))
+        ranked = sorted(tokens, key=lambda t: len(postings.get(t, ())))
+        ids = set()
+        for t in ranked[: len(ranked) - h + 1]:
+            ids.update(postings.get(t, ()))
+        work += len(ids)
+        return [i for i in ids if sum(1 for t in tokens if t in sent_tokens[i]) >= h]
 
     for claim in _sentences(as_text(answer)):
+        if work > MAX_CHECK_WORK:
+            flags.append(f"contradiction checks incomplete: input too large (more than "
+                         f"{MAX_CHECK_WORK} sentence comparisons), so this answer is not cleared")
+            break
         ct = content_tokens(claim)
         if not ct:
             continue
@@ -272,17 +304,16 @@ def contradiction_flags(answer: str | None, contexts: Sequence[str], *,
         # 2. negation polarity against the context sentences that discuss the claim
         q = [t for t in dict.fromkeys(ct) if t not in NEGATION_CUES]
         if q:
-            cand = [i for i, st in enumerate(sent_tokens)
-                    if sum(1 for t in q if t in st) >= _half(len(q))]
+            cand = candidates(q, _half(len(q)))
             neg = _negated(claim)
-            if cand and all(_negated(ctx_sents[i]) != neg for i in cand):
+            if cand and all(ctx_neg[i] != neg for i in cand):
                 flags.append("negation mismatch ("
                              + ("claim negated, context not" if neg
                                 else "context negated, claim not") + f"): {short!r}")
 
         # 3. numbers and units
         for v, unit in _numbers_with_units(claim):
-            same = [cu for cv, cu in ctx_numbers if cv == v]
+            same = ctx_units.get(v, [])
             if not same:
                 flags.append(f"number {v:g} is not in the context: {short!r}")
             elif unit and all(cu and cu != unit for cu in same):
@@ -301,8 +332,14 @@ def contradiction_flags(answer: str | None, contexts: Sequence[str], *,
         if ents:
             pred = [t for t in q if t not in ents]
             need = _half(len(pred)) if pred else 0
-            ok = any(all(e in st for e in ents) and sum(1 for t in pred if t in st) >= need
-                     for st in sent_tokens)
+            ids = None
+            for e in sorted(ents, key=lambda t: len(postings.get(t, ()))):
+                post = set(postings.get(e, ()))
+                ids = post if ids is None else ids & post
+                if not ids:
+                    break
+            work += len(ids or ())
+            ok = any(sum(1 for t in pred if t in sent_tokens[i]) >= need for i in (ids or ()))
             if not ok:
                 flags.append(f"entity {', '.join(ents)} not supported in the same sentence as "
                              f"{' '.join(pred) or 'the claim'}: {short!r}")

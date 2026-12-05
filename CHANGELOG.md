@@ -20,6 +20,9 @@ FAIL (or the reverse) are marked **verdict change**.
   `grounding_score` values are unchanged. Non-ASCII words are no longer dropped:
   "Venus 是 太阳系 中 最冷 的 行星" scored 1.0 against an English context and now
   scores 0.09. Accented Latin words are kept whole ("café", not "caf").
+- **verdict change** Contradiction checks use a token index, so ordinary inputs cost
+  near linear time. Past `MAX_CHECK_WORK` (2,000,000 sentence comparisons) the answer
+  FAILS with a "contradiction checks incomplete" flag rather than passing unchecked.
 - `grounding(threshold)` requires a number in (0, 1]; 0, negative, NaN and inf raise.
 - `grounding_score` reads `text=None` as "" and a bare string `contexts` as one
   context (it used to iterate the characters); non-string text fails the verdict

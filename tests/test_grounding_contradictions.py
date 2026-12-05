@@ -184,3 +184,27 @@ def test_the_readme_table_matches_this_file():
         assert row in text, f"README table row missing or changed: {row}"
     for k, v in CTX.items():
         assert f"| {k} | {v} |" in text, f"README context {k} missing or changed"
+
+
+def test_large_ordinary_input_is_fast_and_checked():
+    import time
+    n = 5000
+    text = " ".join(f"Planet{i} orbits star{i} at {i} km." for i in range(n))
+    t0 = time.perf_counter()
+    v = grounding()(GradeInput(text=text, contexts=[text]))
+    assert v.passed, v.detail
+    assert time.perf_counter() - t0 < 20
+    bad = text + " Planet7 never orbits star7 at 7 km."
+    assert not grounding()(GradeInput(text=bad, contexts=[text])).passed
+
+
+def test_work_cap_fails_closed(monkeypatch):
+    import sys
+    g = sys.modules["gradecore.grounding"]
+    monkeypatch.setattr(g, "MAX_CHECK_WORK", 50)
+    ctx = " ".join(f"The planet orbits the star near thing{i}." for i in range(40))
+    ans = " ".join(f"The planet orbits the star near item{i}." for i in range(40))
+    flags = contradiction_flags(ans, [ctx], threshold=0.6)
+    assert any("incomplete" in f for f in flags)
+    v = g.grounding(0.6)(GradeInput(text=ans, contexts=[ctx]))
+    assert not v.passed and "incomplete" in v.detail
